@@ -265,19 +265,45 @@ class CellMonitorPoller:
 
         ctrl = self._get_controller()
         ui_url = self._spark_ui_url()
+        transient_final_error = False
         if (
             not already_final
             and not closed
             and not unsupported
             and not getattr(self._client, "_closed", False)
         ):
-            self._poll_once(
+            transient_final_error = self._poll_once(
                 [tracked],
                 ctrl=ctrl,
                 ui_url=ui_url,
                 is_final=True,
                 execution_outcome=normalized_outcome,
             )
+            if (
+                transient_final_error
+                and not tracked.saw_telemetry
+                and not self._closed
+                and not self._unsupported
+                and not getattr(self._client, "_closed", False)
+            ):
+                # Retry one transient gRPC failure/timeout on the final RPC when no
+                # snapshot was observed yet (e.g. sub-500ms queries), so the widget
+                # doesn't disappear while the legacy operation link was suppressed.
+                transient_final_error = self._poll_once(
+                    [tracked],
+                    ctrl=ctrl,
+                    ui_url=ui_url,
+                    is_final=True,
+                    execution_outcome=normalized_outcome,
+                )
+
+        if transient_final_error and not tracked.saw_telemetry and not self._unsupported:
+            with self._cond:
+                should_fallback = tracked.link_suppressed
+                if should_fallback:
+                    tracked.link_suppressed = False
+            if should_fallback:
+                self._invoke_fallback([tracked])
 
         with self._lock:
             needs_synthetic_closeout = (
@@ -418,6 +444,19 @@ class CellMonitorPoller:
         req.operation_status.extensions.add().Pack(tel_req)
         return req
 
+    def _invoke_fallback(self, ops: list[_TrackedOperation]) -> None:
+        cb = self._on_fallback
+        if cb is None:
+            return
+        for tracked in ops:
+            try:
+                tracked.display_context.run(cb, [tracked.operation_id])
+            except Exception:
+                logger.debug(
+                    "Error invoking cell monitor fallback callback",
+                    exc_info=True,
+                )
+
     def _mark_unsupported(self, extra_ops: list[_TrackedOperation] | None = None) -> None:
         fallback_ops: list[_TrackedOperation] = []
         with self._cond:
@@ -433,16 +472,7 @@ class CellMonitorPoller:
             self._active_ops.clear()
             self._cond.notify_all()
 
-        cb = self._on_fallback
-        if cb is not None:
-            for tracked in fallback_ops:
-                try:
-                    tracked.display_context.run(cb, [tracked.operation_id])
-                except Exception:
-                    logger.debug(
-                        "Error invoking cell monitor fallback callback",
-                        exc_info=True,
-                    )
+        self._invoke_fallback(fallback_ops)
 
     def _poll_once(
         self,
@@ -451,12 +481,13 @@ class CellMonitorPoller:
         ui_url: str,
         is_final: bool,
         execution_outcome: str | None = None,
-    ) -> None:
+    ) -> bool:
+        """Polls `GetStatus` once; returns True if a transient gRPC error occurred."""
         if not ops or self._unsupported or self._closed:
-            return
+            return False
         rpc = self._get_rpc_callable()
         if rpc is None:
-            return
+            return False
 
         req = self._build_request(ops, wait_for_final=is_final)
         builder = getattr(self._client, "_builder", None)
@@ -482,19 +513,19 @@ class CellMonitorPoller:
                     "to legacy progress bars and operation links for session."
                 )
                 self._mark_unsupported(extra_ops=ops)
-            else:
-                logger.debug(
-                    "Transient GetStatus poll error (final=%s): %s",
-                    is_final,
-                    exc,
-                )
-            return
+                return False
+            logger.debug(
+                "Transient GetStatus poll error (final=%s): %s",
+                is_final,
+                exc,
+            )
+            return True
         except Exception:
             logger.debug(
                 "Unexpected error polling Spark Connect GetStatus",
                 exc_info=True,
             )
-            return
+            return False
 
         by_id = {op.operation_id: op for op in ops}
         for op_status in resp.operation_statuses:
@@ -529,7 +560,7 @@ class CellMonitorPoller:
                             tracked.operation_id,
                         )
                         self._mark_unsupported(extra_ops=ops)
-                        return
+                        return False
                 continue
 
             is_terminal = is_terminal_state or is_final or bool(telemetry.final_snapshot)
@@ -566,3 +597,4 @@ class CellMonitorPoller:
                         tracked.operation_id,
                         exc_info=True,
                     )
+        return False

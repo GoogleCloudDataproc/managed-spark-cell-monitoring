@@ -571,3 +571,95 @@ def test_final_snapshot_on_poll_skips_redundant_wait_for_final():
         assert ctrl.completed == [("cell-final", "op-final", None, "")]
     finally:
         poller.close()
+
+
+def test_fast_query_retries_transient_final_rpc_when_no_telemetry_seen():
+    attempts = 0
+    op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
+
+    def _handler(req, timeout=None, metadata=None):
+        nonlocal attempts
+        tel_req = _unpack_req_telemetry(req)
+        assert tel_req.wait_for_final is True
+        attempts += 1
+        if attempts == 1:
+            raise _FakeRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, "transient timeout")
+        ext = _pack_telemetry(
+            version=1,
+            final_snapshot=True,
+            jobs=[
+                cell_monitor_pb2.CellMonitorTelemetry.JobTelemetry(
+                    job_id=7,
+                    status=cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_SUCCEEDED,
+                    num_tasks=2,
+                    num_completed_tasks=2,
+                )
+            ],
+        )
+        return spark_connect_status_pb2.GetStatusResponse(
+            session_id=req.session_id,
+            server_side_session_id="srv-sess-1",
+            operation_statuses=[
+                spark_connect_status_pb2.GetStatusResponse.OperationStatus(
+                    operation_id=op_id,
+                    state=op_state_enum.OPERATION_STATE_SUCCEEDED,
+                    extensions=[ext],
+                )
+                for op_id in req.operation_status.operation_ids
+            ],
+        )
+
+    fallback_ops: list[str] = []
+    ctrl = _FakeController(active_cell_id="cell-fast")
+    poller = _spark_connect_poller.CellMonitorPoller(
+        _make_fake_client(_handler),
+        on_fallback=fallback_ops.extend,
+        controller=ctrl,
+        poll_interval_s=10.0,
+    )
+    try:
+        assert poller.begin_operation("op-fast")
+        poller.finish_operation("op-fast", outcome="SUCCEEDED")
+
+        assert attempts == 2
+        assert fallback_ops == []
+        assert len(ctrl.updates) == 1
+        assert ctrl.updates[0][1]["operation_id"] == "op-fast"
+        assert ctrl.updates[0][1]["final_snapshot"] is True
+        assert ctrl.completed == [("cell-fast", "op-fast", None, "")]
+    finally:
+        poller.close()
+
+
+def test_fast_query_falls_back_to_op_link_after_double_transient_final_rpc_error():
+    ctx_tag = contextvars.ContextVar("fast_fallback_ctx", default="wrong")
+    attempts = 0
+    fallback_seen: list[tuple[list[str], str]] = []
+
+    def _handler(req, timeout=None, metadata=None):
+        nonlocal attempts
+        attempts += 1
+        raise _FakeRpcError(grpc.StatusCode.UNAVAILABLE, "still transient")
+
+    ctrl = _FakeController(active_cell_id="cell-fast-err")
+    poller = _spark_connect_poller.CellMonitorPoller(
+        _make_fake_client(_handler),
+        on_fallback=lambda op_ids: fallback_seen.append((op_ids, ctx_tag.get())),
+        controller=ctrl,
+        poll_interval_s=10.0,
+    )
+    try:
+        tok = ctx_tag.set("cell-fast-ctx")
+        try:
+            assert poller.begin_operation("op-fast-err")
+        finally:
+            ctx_tag.reset(tok)
+        poller.finish_operation("op-fast-err", outcome="SUCCEEDED")
+
+        assert attempts == 2
+        assert poller.is_supported
+        assert fallback_seen == [(["op-fast-err"], "cell-fast-ctx")]
+        assert ctrl.updates == []
+        assert ctrl.completed == [("cell-fast-err", "op-fast-err", None, "")]
+    finally:
+        poller.close()

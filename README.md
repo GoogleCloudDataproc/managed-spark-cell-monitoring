@@ -102,6 +102,8 @@ Setting `MANAGED_SPARK_CELL_MONITORING_ENABLED=0` (or `false`, `off`, `no`) star
 - **Server Requirement & Fallback:** Snapshot mode requires a Spark Connect server that exposes `CellMonitorTelemetry` in `GetStatusResponse` extensions. Servers without that support trigger automatic per-session fallback (`on_fallback`) so built-in progress reporting can take over.
 - **Lazy Widget Display:** In Spark Connect mode, a cell widget is displayed only after at least one Spark job is observed for the cell; pure-Python cells and jobless SQL/DDL operations leave no empty widget behind.
 - **Per-Operation Snapshots:** Telemetry is aggregated and deduplicated per `(operation_id, version)` over `GetStatus` RPCs rather than streamed over a local driver socket, so Spark driver JAR configuration (`get_jar_path` / `spark.extraListeners`) is not required on the notebook kernel.
+- **Live Kernel Requirement:** As in Classic PySpark mode, job and task snapshots are synced over live Jupyter Comms rather than stored in widget traitlets, so saved `.ipynb` files reopened after a kernel shutdown or restart render blank widget state until cells are re-executed.
+- **Per-Cell Toggling Scope:** Calling `%cellmonitor off` / `set_enabled(False)` mid-cell freezes any active widget in that cell (`takes effect from the next cell`), and toggling `off -> on` within the same cell does not monitor subsequent statements until the next cell runs; avoid turning monitoring off inside a cell whose Spark operations you still want tracked.
 
 ---
 
