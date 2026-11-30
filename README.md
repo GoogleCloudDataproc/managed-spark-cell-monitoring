@@ -83,7 +83,7 @@ spark = (
 
 ### 4. Spark Connect Usage & Toggling
 
-For remote Spark Connect sessions (such as Google Cloud Dataproc Serverless Interactive via `managed-spark-connect-python`), load the Spark Connect IPython extension or let your client session call `get_spark_connect_controller().ensure_current_shell_attached()` and create a `CellMonitorPoller` via `create_session_poller(client, ...)`:
+For remote Spark Connect sessions (such as Google Cloud Managed Spark Serverless via `google-cloud-spark-connect`), load the Spark Connect IPython extension or let your client session call `get_spark_connect_controller().ensure_current_shell_attached()` and create a `CellMonitorPoller` via `create_session_poller(client, ...)`:
 
 ```python
 %load_ext managed_spark_cell_monitoring.spark_connect
