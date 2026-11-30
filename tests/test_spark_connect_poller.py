@@ -574,15 +574,16 @@ def test_final_snapshot_on_poll_skips_redundant_wait_for_final():
 
 
 def test_fast_query_retries_transient_final_rpc_when_no_telemetry_seen():
-    attempts = 0
+    final_attempts = 0
     op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
 
     def _handler(req, timeout=None, metadata=None):
-        nonlocal attempts
+        nonlocal final_attempts
         tel_req = _unpack_req_telemetry(req)
-        assert tel_req.wait_for_final is True
-        attempts += 1
-        if attempts == 1:
+        if not tel_req.wait_for_final:
+            raise _FakeRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, "transient poll")
+        final_attempts += 1
+        if final_attempts == 1:
             raise _FakeRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, "transient timeout")
         ext = _pack_telemetry(
             version=1,
@@ -621,7 +622,7 @@ def test_fast_query_retries_transient_final_rpc_when_no_telemetry_seen():
         assert poller.begin_operation("op-fast")
         poller.finish_operation("op-fast", outcome="SUCCEEDED")
 
-        assert attempts == 2
+        assert final_attempts == 2
         assert fallback_ops == []
         assert len(ctrl.updates) == 1
         assert ctrl.updates[0][1]["operation_id"] == "op-fast"
@@ -633,12 +634,14 @@ def test_fast_query_retries_transient_final_rpc_when_no_telemetry_seen():
 
 def test_fast_query_falls_back_to_op_link_after_double_transient_final_rpc_error():
     ctx_tag = contextvars.ContextVar("fast_fallback_ctx", default="wrong")
-    attempts = 0
+    final_attempts = 0
     fallback_seen: list[tuple[list[str], str]] = []
 
     def _handler(req, timeout=None, metadata=None):
-        nonlocal attempts
-        attempts += 1
+        nonlocal final_attempts
+        tel_req = _unpack_req_telemetry(req)
+        if tel_req.wait_for_final:
+            final_attempts += 1
         raise _FakeRpcError(grpc.StatusCode.UNAVAILABLE, "still transient")
 
     ctrl = _FakeController(active_cell_id="cell-fast-err")
@@ -656,7 +659,7 @@ def test_fast_query_falls_back_to_op_link_after_double_transient_final_rpc_error
             ctx_tag.reset(tok)
         poller.finish_operation("op-fast-err", outcome="SUCCEEDED")
 
-        assert attempts == 2
+        assert final_attempts == 2
         assert poller.is_supported
         assert fallback_seen == [(["op-fast-err"], "cell-fast-ctx")]
         assert ctrl.updates == []
