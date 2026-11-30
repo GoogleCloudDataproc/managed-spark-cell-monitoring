@@ -878,6 +878,161 @@ def test_update_operation_aborts_if_state_evicted_before_widget_lock():
     assert result == [False]
 
 
+def test_update_operation_catches_telemetry_error_on_created_widget():
+    """Telemetry send errors on a newly created widget do not escape update_operation."""
+    ip, _ = _make_mock_ipython()
+    ctrl = spark_connect.SparkConnectCellController()
+    ctrl.attach_ipython(ip)
+
+    # Case 1: Active cell (should_cleanup=False) — error caught, returns False, widget kept.
+    cleanup_calls: list[tuple[threading.Thread, bool]] = []
+
+    class _FailingSendWidget(ManagedSparkCellWidget):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.send = mock.MagicMock(side_effect=RuntimeError("comm closed"))
+
+        def cleanup(self, clear_history=False):
+            cleanup_calls.append((threading.current_thread(), clear_history))
+            super().cleanup(clear_history=clear_history)
+
+    ctrl.pre_run_cell_hook()
+    cid1 = ctrl.current_cell_id()
+    assert cid1 is not None
+    assert ctrl.register_operation(cid1, "op-created-active")
+    with (
+        mock.patch.object(spark_connect, "ManagedSparkCellWidget", _FailingSendWidget),
+        mock.patch("IPython.display.display") as mock_display,
+    ):
+        assert not ctrl.update_operation(
+            cid1,
+            {
+                "operation_id": "op-created-active",
+                "operation_state": "OPERATION_STATE_RUNNING",
+                "version": 1,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 1}],
+            },
+        )
+        assert mock_display.call_count == 1
+        assert ctrl._cells[cid1].widget is mock_display.call_args[0][0]
+        assert cleanup_calls == []
+    ctrl.complete_operation(cid1, "op-created-active")
+    ctrl.post_run_cell_hook()
+
+    # Case 2: Cell evicted mid-display (should_cleanup=True) — error caught, cleanup still runs.
+    cleanup_calls.clear()
+    entered_display = threading.Event()
+    release_display = threading.Event()
+
+    def _blocking_display(_w):
+        entered_display.set()
+        assert release_display.wait(timeout=3.0)
+
+    ctrl.pre_run_cell_hook()
+    cid2 = ctrl.current_cell_id()
+    assert cid2 is not None
+
+    results: list[bool] = []
+    with (
+        mock.patch.object(spark_connect, "ManagedSparkCellWidget", _FailingSendWidget),
+        mock.patch("IPython.display.display", side_effect=_blocking_display),
+    ):
+        t_upd = threading.Thread(
+            target=lambda: results.append(
+                ctrl.update_operation(
+                    cid2,
+                    {
+                        "operation_id": "op-created-err",
+                        "operation_state": "OPERATION_STATE_RUNNING",
+                        "version": 1,
+                        "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 1}],
+                    },
+                )
+            )
+        )
+        t_upd.start()
+        assert entered_display.wait(timeout=3.0)
+
+        # Finish and evict cell state mid-display so should_cleanup is True.
+        t_post = threading.Thread(target=ctrl.post_run_cell_hook)
+        t_post.start()
+        deadline = threading.Event()
+        for _ in range(300):
+            with ctrl._lock:
+                if cid2 not in ctrl._cells:
+                    break
+            deadline.wait(0.01)
+        assert cid2 not in ctrl._cells
+
+        release_display.set()
+        t_upd.join(timeout=3.0)
+        t_post.join(timeout=3.0)
+
+    assert results == [False]
+    assert (t_upd, False) in cleanup_calls
+
+
+def test_update_operation_catches_telemetry_error_on_existing_widget():
+    """Telemetry send errors on an existing widget are caught and don't block completion."""
+    ip, _ = _make_mock_ipython()
+    ctrl = spark_connect.SparkConnectCellController()
+    ctrl.attach_ipython(ip)
+
+    displayed: list[ManagedSparkCellWidget] = []
+
+    def _fake_display(w):
+        w.send = mock.MagicMock()
+        displayed.append(w)
+
+    ctrl.pre_run_cell_hook()
+    cid = ctrl.current_cell_id()
+    assert cid is not None
+    assert ctrl.register_operation(cid, "op-existing-err")
+
+    with mock.patch("IPython.display.display", side_effect=_fake_display):
+        assert ctrl.update_operation(
+            cid,
+            {
+                "operation_id": "op-existing-err",
+                "operation_state": "OPERATION_STATE_RUNNING",
+                "version": 1,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 1}],
+            },
+        )
+        assert len(displayed) == 1
+        widget = displayed[0]
+
+        widget.send.side_effect = RuntimeError("comm closed")
+        assert not ctrl.update_operation(
+            cid,
+            {
+                "operation_id": "op-existing-err",
+                "operation_state": "OPERATION_STATE_RUNNING",
+                "version": 2,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 1}],
+            },
+        )
+
+        # Cell finishes while op is active; complete_operation must still clean up state
+        # even if delivering final_snapshot fails.
+        ctrl.post_run_cell_hook()
+        assert cid in ctrl._cells
+        ctrl.complete_operation(
+            cid,
+            "op-existing-err",
+            final_snapshot={
+                "operation_id": "op-existing-err",
+                "operation_state": "OPERATION_STATE_SUCCEEDED",
+                "version": 3,
+                "final_snapshot": True,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_SUCCEEDED", "num_tasks": 1}],
+            },
+        )
+
+    assert cid not in ctrl._cells
+    assert widget.cell_finished is True
+
+
 def test_zmq_shell_and_comm_handle_msg_integration(tmp_path, monkeypatch):
     """Real ZMQInteractiveShell + Comm.handle_msg + ThreadPoolExecutor routes parent_headers."""
     import comm

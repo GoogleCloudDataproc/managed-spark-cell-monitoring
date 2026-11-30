@@ -531,15 +531,24 @@ class SparkConnectCellController:
                     return False
 
                 def _finish_created_telemetry() -> None:
-                    if latest_url and created.spark_ui_url != latest_url:
-                        created.spark_ui_url = latest_url
-                    if latest_finished and not created.cell_finished:
-                        created.cell_finished = True
-                    created.send_operation_telemetry(snapshot)
-                    if should_cleanup:
-                        created.cleanup()
+                    try:
+                        if latest_url and created.spark_ui_url != latest_url:
+                            created.spark_ui_url = latest_url
+                        if latest_finished and not created.cell_finished:
+                            created.cell_finished = True
+                        created.send_operation_telemetry(snapshot)
+                    finally:
+                        if should_cleanup:
+                            created.cleanup()
 
-                display_ctx.run(_finish_created_telemetry)
+                try:
+                    display_ctx.run(_finish_created_telemetry)
+                except Exception:
+                    logger.debug(
+                        "Failed to send telemetry on created Spark Connect cell widget",
+                        exc_info=True,
+                    )
+                    return False
                 return True
 
             def _send_existing_telemetry() -> None:
@@ -549,7 +558,14 @@ class SparkConnectCellController:
                     widget.cell_finished = True
                 widget.send_operation_telemetry(snapshot)
 
-            display_ctx.run(_send_existing_telemetry)
+            try:
+                display_ctx.run(_send_existing_telemetry)
+            except Exception:
+                logger.debug(
+                    "Failed to send telemetry on existing Spark Connect cell widget",
+                    exc_info=True,
+                )
+                return False
             return True
 
     def complete_operation(
