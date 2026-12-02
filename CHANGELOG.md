@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.1.0](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/compare/v1.0.2...v1.1.0) (2026-12-01)
+
+
+### Features
+
+* add Spark Connect GetStatus poller and AnyWidget snapshot mode ([#55](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/55)) ([8ad20f3](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/8ad20f3d9e0d0e503438a6316ce8f7cc54d0cac2))
+
+
+### Bug Fixes
+
+* **spark_connect:** monitor comm_msg Spark operations and harden widget locking ([#57](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/57)) ([b696916](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/b69691626cfc0967631d3dceb5c1038559376079))
+
+
+### Dependencies
+
+* bump @typescript-eslint/eslint-plugin from 8.69.0 to 8.72.1 in /js ([#62](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/62)) ([209954e](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/209954eadb16a488767380155778efd1d1ba2658))
+* bump @typescript-eslint/parser from 8.69.0 to 8.72.1 in /js ([#50](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/50)) ([506e394](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/506e394c983229c77d7de9f0f56c2f8a4fecc5ae))
+* bump ts-jest from 29.4.12 to 29.4.15 in /js ([#52](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/52)) ([5ca9bf9](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/5ca9bf9437356998429f0358ca4b1ac2183ddf91))
+
 ## [1.0.2](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/compare/v1.0.1...v1.0.2) (2026-11-06)
 
 
