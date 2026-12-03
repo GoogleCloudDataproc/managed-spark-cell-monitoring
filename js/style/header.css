@@ -77,9 +77,7 @@
 }
 .pm .active-jobs-done {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .pm .active-jobs-done-icon {

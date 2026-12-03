@@ -250,7 +250,7 @@ class SparkConnectCellController:
                     widget = state.widget
                     frozen = state.frozen
                     latest_url = state.spark_ui_url
-                    should_cleanup = self._cells.get(state.cell_id) is not state or (
+                    should_finish = self._cells.get(state.cell_id) is not state or (
                         state.cell_finished and not state.active_operations
                     )
                 if widget is not None and not frozen:
@@ -258,13 +258,13 @@ class SparkConnectCellController:
                     def _mark_done(
                         w: ManagedSparkCellWidget = widget,
                         url: str = latest_url,
-                        do_cleanup: bool = should_cleanup,
+                        do_finish: bool = should_finish,
                     ) -> None:
                         if url and w.spark_ui_url != url:
                             w.spark_ui_url = url
-                        if not w.cell_finished:
-                            w.cell_finished = True
-                        if do_cleanup:
+                        if do_finish:
+                            if not w.cell_finished:
+                                w.cell_finished = True
                             w.cleanup()
 
                     try:
@@ -467,7 +467,7 @@ class SparkConnectCellController:
                     state.spark_ui_url = spark_ui_url
                 widget = state.widget
                 ui_url = state.spark_ui_url
-                cell_finished = state.cell_finished
+                cell_finished = state.cell_finished and not state.active_operations
 
             if widget is None:
                 if not snapshot.get("jobs"):
@@ -510,10 +510,8 @@ class SparkConnectCellController:
                         frozen_mid_flight = False
                         state.widget = created
                         latest_url = state.spark_ui_url
-                        latest_finished = state.cell_finished
-                        should_cleanup = self._cells.get(cell_id) is not state or (
-                            state.cell_finished and not state.active_operations
-                        )
+                        latest_finished = state.cell_finished and not state.active_operations
+                        should_cleanup = self._cells.get(cell_id) is not state or latest_finished
 
                 if frozen_mid_flight:
 
@@ -534,7 +532,7 @@ class SparkConnectCellController:
                     try:
                         if latest_url and created.spark_ui_url != latest_url:
                             created.spark_ui_url = latest_url
-                        if latest_finished and not created.cell_finished:
+                        if (latest_finished or should_cleanup) and not created.cell_finished:
                             created.cell_finished = True
                         created.send_operation_telemetry(snapshot)
                     finally:
