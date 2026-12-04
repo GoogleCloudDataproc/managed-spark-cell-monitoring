@@ -23,6 +23,7 @@ from typing import Any
 
 import grpc
 
+from managed_spark_cell_monitoring._plan_query import extract_operation_query
 from managed_spark_cell_monitoring._third_party.apache_spark import (
     GRPC_GET_STATUS_METHOD,
     cell_monitor_pb2,
@@ -226,6 +227,7 @@ class CellMonitorPoller:
         self,
         operation_id: str | None,
         *,
+        request: Any = None,
         query: str | None = None,
     ) -> bool:
         """Registers `operation_id` if running in an active monitored cell."""
@@ -256,6 +258,8 @@ class CellMonitorPoller:
             return False
 
         normalized_query = _normalize_query(query)
+        if normalized_query is None and request is not None:
+            normalized_query = _normalize_query(extract_operation_query(request))
         with self._cond:
             if self._closed or self._unsupported:
                 return False

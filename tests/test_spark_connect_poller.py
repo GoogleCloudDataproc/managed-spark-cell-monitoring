@@ -775,3 +775,74 @@ def test_telemetry_to_snapshot_forward_compat_job_query_and_description():
     assert snap["query"] == "SELECT 2"
     assert snap["jobs"][0]["query"] == "SELECT 1"
     assert snap["jobs"][0]["description"] == "desc from server"
+
+
+def test_begin_operation_extracts_query_from_request():
+    import types
+
+    op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
+
+    def _handler(req, timeout=None, metadata=None):
+        resp = spark_connect_status_pb2.GetStatusResponse()
+        for op_id in req.operation_status.operation_ids:
+            ext = _pack_telemetry(
+                version=1,
+                final_snapshot=True,
+                jobs=[
+                    cell_monitor_pb2.CellMonitorTelemetry.JobTelemetry(
+                        job_id=0,
+                        status=cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_SUCCEEDED,
+                        num_tasks=2,
+                        num_completed_tasks=2,
+                    ),
+                ],
+            )
+            resp.operation_statuses.append(
+                spark_connect_status_pb2.GetStatusResponse.OperationStatus(
+                    operation_id=op_id,
+                    state=op_state_enum.OPERATION_STATE_SUCCEEDED,
+                    extensions=[ext],
+                )
+            )
+        return resp
+
+    sql_rel = types.SimpleNamespace(
+        WhichOneof=lambda name: "sql" if name == "rel_type" else None,
+        sql=types.SimpleNamespace(query="  SELECT id FROM orders  "),
+    )
+    fake_req = types.SimpleNamespace(
+        plan=types.SimpleNamespace(
+            WhichOneof=lambda name: "root" if name == "op_type" else None,
+            root=sql_rel,
+        )
+    )
+
+    ctrl = _FakeController(active_cell_id="cell-req")
+    poller = _spark_connect_poller.CellMonitorPoller(
+        _make_fake_client(_handler),
+        controller=ctrl,
+        poll_interval_s=0.05,
+    )
+    try:
+        # 1. Extracts query automatically from `request=` when `query=` is omitted.
+        assert poller.begin_operation("op-from-req", request=fake_req)
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-from-req", outcome="SUCCEEDED")
+
+        req_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-from-req"]
+        assert req_updates
+        assert req_updates[0]["query"] == "SELECT id FROM orders"
+
+        # 2. Explicit `query=` takes precedence over `request=`.
+        ctrl.update_event.clear()
+        assert poller.begin_operation(
+            "op-explicit", request=fake_req, query="  CUSTOM QUERY  "
+        )
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-explicit", outcome="SUCCEEDED")
+
+        exp_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-explicit"]
+        assert exp_updates
+        assert exp_updates[0]["query"] == "CUSTOM QUERY"
+    finally:
+        poller.close()
