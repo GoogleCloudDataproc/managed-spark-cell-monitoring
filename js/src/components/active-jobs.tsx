@@ -155,9 +155,8 @@ const RunningJobsSummary = observer(
           {name}
         </span>
         {parts.showJobsDone && (
-          <span className="active-jobs-done" role="img" aria-label={jobsSummary}>
-            <Icon className="active-jobs-done-icon" path={CHECK_CIRCLE_ICON_PATH} size={16} />
-            {completedJobs}/{allJobs.length}
+          <span className="active-jobs-done" title={jobsSummary} aria-label={jobsSummary}>
+            {completedJobs}/{allJobs.length} done
           </span>
         )}
         {parts.showJobsDone && parts.showBar && (
