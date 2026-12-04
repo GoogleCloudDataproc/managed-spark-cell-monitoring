@@ -54,10 +54,18 @@ def _normalize_outcome(outcome: str | None) -> str:
     return raw if raw in _VALID_OUTCOMES else "SUCCEEDED"
 
 
+def _normalize_query(query: Any) -> str | None:
+    if not isinstance(query, str):
+        return None
+    stripped = query.strip()
+    return stripped if stripped else None
+
+
 @dataclasses.dataclass
 class _TrackedOperation:
     operation_id: str
     cell_id: str
+    query: str | None = None
     display_context: contextvars.Context = dataclasses.field(
         default_factory=contextvars.copy_context
     )
@@ -89,6 +97,7 @@ def _telemetry_to_snapshot(
     op_state_enum: int,
     telemetry: cell_monitor_pb2.CellMonitorTelemetry,
     execution_outcome: str | None = None,
+    query: str | None = None,
 ) -> dict[str, Any]:
     """Converts a `CellMonitorTelemetry` protobuf into a widget snapshot dict."""
     state_name = _OpState.Name(op_state_enum)
@@ -101,6 +110,9 @@ def _telemetry_to_snapshot(
     }
     if execution_outcome:
         snapshot["execution_outcome"] = _normalize_outcome(execution_outcome)
+    normalized_query = _normalize_query(query)
+    if normalized_query:
+        snapshot["query"] = normalized_query
     if telemetry.unchanged:
         return snapshot
 
@@ -118,6 +130,12 @@ def _telemetry_to_snapshot(
             job_dict["submission_time_ms"] = int(job.submission_time_ms)
         if job.HasField("completion_time_ms"):
             job_dict["completion_time_ms"] = int(job.completion_time_ms)
+        job_query = _normalize_query(getattr(job, "query", None))
+        if job_query:
+            job_dict["query"] = job_query
+        job_description = _normalize_query(getattr(job, "description", None))
+        if job_description:
+            job_dict["description"] = job_description
         jobs.append(job_dict)
     snapshot["jobs"] = jobs
 
@@ -204,7 +222,12 @@ class CellMonitorPoller:
             if tracked is not None:
                 tracked.saw_spark_tasks = True
 
-    def begin_operation(self, operation_id: str | None) -> bool:
+    def begin_operation(
+        self,
+        operation_id: str | None,
+        *,
+        query: str | None = None,
+    ) -> bool:
         """Registers `operation_id` if running in an active monitored cell."""
         if not operation_id or self._unsupported or self._closed:
             return False
@@ -232,12 +255,14 @@ class CellMonitorPoller:
         if not registered:
             return False
 
+        normalized_query = _normalize_query(query)
         with self._cond:
             if self._closed or self._unsupported:
                 return False
             self._active_ops[operation_id] = _TrackedOperation(
                 operation_id=operation_id,
                 cell_id=cell_id,
+                query=normalized_query,
             )
             self._wake_immediately = True
             self._ensure_thread_locked()
@@ -317,7 +342,7 @@ class CellMonitorPoller:
                 tracked.final_reconciled = True
 
         if needs_synthetic_closeout and ctrl is not None:
-            synthetic_snapshot = {
+            synthetic_snapshot: dict[str, Any] = {
                 "operation_id": operation_id,
                 "operation_state": f"OPERATION_STATE_{normalized_outcome}",
                 "execution_outcome": normalized_outcome,
@@ -325,6 +350,8 @@ class CellMonitorPoller:
                 "unchanged": True,
                 "final_snapshot": False,
             }
+            if tracked.query:
+                synthetic_snapshot["query"] = tracked.query
             try:
                 ctrl.update_operation(tracked.cell_id, synthetic_snapshot, spark_ui_url=ui_url)
             except Exception:
@@ -588,6 +615,7 @@ class CellMonitorPoller:
                     op_status.state,
                     telemetry,
                     execution_outcome=execution_outcome if is_final else None,
+                    query=tracked.query,
                 )
                 try:
                     ctrl.update_operation(tracked.cell_id, snapshot, spark_ui_url=ui_url)

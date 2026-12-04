@@ -309,3 +309,64 @@ def test_operation_snapshots_thread_safety():
   assert not errors
   widget.cleanup(clear_history=True)
   assert widget.operation_snapshots == {}
+
+
+def test_operation_snapshot_unchanged_merge_preserves_and_updates_query():
+  """Unchanged snapshot merges preserve existing query and update when provided."""
+  widget = ManagedSparkCellWidget(run_id="run-q", session_id="sess-q")
+  widget.send = mock.MagicMock()
+
+  widget.send_operation_telemetry({
+      "operation_id": "op-q1",
+      "operation_state": "OPERATION_STATE_RUNNING",
+      "version": 1,
+      "query": "SELECT * FROM t",
+      "jobs": [{"job_id": 0, "status": "JOB_STATUS_RUNNING", "num_tasks": 2}],
+  })
+  assert widget.operation_snapshots["op-q1"]["query"] == "SELECT * FROM t"
+
+  # Unchanged closeout without "query" preserves existing query.
+  widget.send_operation_telemetry({
+      "operation_id": "op-q1",
+      "operation_state": "OPERATION_STATE_SUCCEEDED",
+      "execution_outcome": "SUCCEEDED",
+      "version": 1,
+      "unchanged": True,
+      "final_snapshot": False,
+  })
+  assert widget.operation_snapshots["op-q1"]["query"] == "SELECT * FROM t"
+  assert widget.operation_snapshots["op-q1"]["execution_outcome"] == "SUCCEEDED"
+
+  # Unchanged snapshot with a non-empty "query" updates it.
+  widget.send_operation_telemetry({
+      "operation_id": "op-q2",
+      "operation_state": "OPERATION_STATE_RUNNING",
+      "version": 1,
+      "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 1}],
+  })
+  widget.send_operation_telemetry({
+      "operation_id": "op-q2",
+      "operation_state": "OPERATION_STATE_SUCCEEDED",
+      "version": 1,
+      "unchanged": True,
+      "final_snapshot": True,
+      "query": "SELECT count(*) FROM t",
+  })
+  assert widget.operation_snapshots["op-q2"]["query"] == "SELECT count(*) FROM t"
+
+  # Newer full snapshot omitting "query" still carries forward the cached query for replay.
+  widget.send_operation_telemetry({
+      "operation_id": "op-q3",
+      "operation_state": "OPERATION_STATE_RUNNING",
+      "version": 1,
+      "query": "SELECT id FROM items",
+      "jobs": [{"job_id": 2, "status": "JOB_STATUS_RUNNING", "num_tasks": 2}],
+  })
+  widget.send_operation_telemetry({
+      "operation_id": "op-q3",
+      "operation_state": "OPERATION_STATE_SUCCEEDED",
+      "version": 2,
+      "final_snapshot": True,
+      "jobs": [{"job_id": 2, "status": "JOB_STATUS_SUCCEEDED", "num_tasks": 2}],
+  })
+  assert widget.operation_snapshots["op-q3"]["query"] == "SELECT id FROM items"
