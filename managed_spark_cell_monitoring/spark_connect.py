@@ -504,14 +504,14 @@ class SparkConnectCellController:
                     if state.frozen or not cell_monitoring.is_enabled():
                         frozen_mid_flight = True
                         latest_url = ""
-                        latest_finished = True
                         should_cleanup = True
                     else:
                         frozen_mid_flight = False
                         state.widget = created
                         latest_url = state.spark_ui_url
-                        latest_finished = state.cell_finished and not state.active_operations
-                        should_cleanup = self._cells.get(cell_id) is not state or latest_finished
+                        should_cleanup = self._cells.get(cell_id) is not state or (
+                            state.cell_finished and not state.active_operations
+                        )
 
                 if frozen_mid_flight:
 
@@ -532,7 +532,7 @@ class SparkConnectCellController:
                     try:
                         if latest_url and created.spark_ui_url != latest_url:
                             created.spark_ui_url = latest_url
-                        if (latest_finished or should_cleanup) and not created.cell_finished:
+                        if should_cleanup and not created.cell_finished:
                             created.cell_finished = True
                         created.send_operation_telemetry(snapshot)
                     finally:
