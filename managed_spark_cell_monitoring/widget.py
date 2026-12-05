@@ -189,8 +189,12 @@ class ManagedSparkCellWidget(anywidget.AnyWidget):
             merged["execution_outcome"] = payload["execution_outcome"]
           if "closed_at" in payload:
             merged["closed_at"] = payload["closed_at"]
+          if "query" in payload and payload["query"]:
+            merged["query"] = payload["query"]
           self.operation_snapshots[op_key] = merged
         else:
+          if existing is not None and not payload.get("query") and existing.get("query"):
+            payload["query"] = existing["query"]
           self.operation_snapshots[op_key] = payload
     self.send(payload)
 

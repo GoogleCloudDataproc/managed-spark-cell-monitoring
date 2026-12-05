@@ -473,6 +473,120 @@ describe('NotebookStore.onOperationTelemetry', () => {
     expect(nb.operationFinalized['op-ddl-only']).toBeUndefined();
     expect(nb.operationCellIds['op-ddl-only']).toBeUndefined();
   });
+
+  it('propagates operation-level query to single and multi-job operations while keeping Job names distinct', () => {
+    nb.onOperationTelemetry(CELL, {
+      operation_id: 'op-multi',
+      operation_state: 'OPERATION_STATE_RUNNING',
+      version: 1,
+      query: '  SELECT a, b\nFROM orders  ',
+      jobs: [
+        {
+          job_id: 0,
+          status: 'JOB_STATUS_SUCCEEDED',
+          submission_time_ms: 1000,
+          completion_time_ms: 1200,
+          num_tasks: 2,
+          num_completed_tasks: 2,
+          num_active_tasks: 0,
+          num_failed_tasks: 0,
+        },
+        {
+          job_id: 1,
+          status: 'JOB_STATUS_RUNNING',
+          submission_time_ms: 1200,
+          num_tasks: 4,
+          num_completed_tasks: 1,
+          num_active_tasks: 3,
+          num_failed_tasks: 0,
+        },
+      ],
+    });
+
+    const job0 = nb.jobs['nb-connect-op-op-multi-job-0'];
+    const job1 = nb.jobs['nb-connect-op-op-multi-job-1'];
+    expect(job0.name).toBe('Job 0');
+    expect(job1.name).toBe('Job 1');
+    expect(job0.query).toBe('SELECT a, b\nFROM orders');
+    expect(job1.query).toBe('SELECT a, b\nFROM orders');
+  });
+
+  it('applies per-job query/description precedence and preserves query when omitted in later snapshots', () => {
+    nb.onOperationTelemetry(CELL, {
+      operation_id: 'op-prec',
+      operation_state: 'OPERATION_STATE_RUNNING',
+      version: 1,
+      query: 'op-level query',
+      jobs: [
+        {
+          job_id: 0,
+          status: 'JOB_STATUS_RUNNING',
+          submission_time_ms: 1000,
+          num_tasks: 2,
+          query: '  job-level query  ',
+          description: 'job-level description',
+        },
+        {
+          job_id: 1,
+          status: 'JOB_STATUS_RUNNING',
+          submission_time_ms: 1000,
+          num_tasks: 2,
+          description: '  job-level description  ',
+        },
+        {
+          job_id: 2,
+          status: 'JOB_STATUS_RUNNING',
+          submission_time_ms: 1000,
+          num_tasks: 2,
+        },
+      ],
+    });
+
+    const job0 = nb.jobs['nb-connect-op-op-prec-job-0'];
+    const job1 = nb.jobs['nb-connect-op-op-prec-job-1'];
+    const job2 = nb.jobs['nb-connect-op-op-prec-job-2'];
+    expect(job0.query).toBe('job-level query');
+    expect(job1.query).toBe('job-level description');
+    expect(job2.query).toBe('op-level query');
+
+    // Subsequent snapshot omits query fields; existing job.query must be preserved.
+    nb.onOperationTelemetry(CELL, {
+      operation_id: 'op-prec',
+      operation_state: 'OPERATION_STATE_SUCCEEDED',
+      version: 2,
+      final_snapshot: true,
+      jobs: [
+        {
+          job_id: 0,
+          status: 'JOB_STATUS_SUCCEEDED',
+          submission_time_ms: 1000,
+          completion_time_ms: 1500,
+          num_tasks: 2,
+          num_completed_tasks: 2,
+        },
+        {
+          job_id: 1,
+          status: 'JOB_STATUS_SUCCEEDED',
+          submission_time_ms: 1000,
+          completion_time_ms: 1500,
+          num_tasks: 2,
+          num_completed_tasks: 2,
+        },
+        {
+          job_id: 2,
+          status: 'JOB_STATUS_SUCCEEDED',
+          submission_time_ms: 1000,
+          completion_time_ms: 1500,
+          num_tasks: 2,
+          num_completed_tasks: 2,
+        },
+      ],
+    });
+
+    expect(job0.query).toBe('job-level query');
+    expect(job1.query).toBe('job-level description');
+    expect(job2.query).toBe('op-level query');
+  });
 });
 
 describe('anywidget-entry Spark Connect snapshot messaging', () => {

@@ -131,6 +131,55 @@
   white-space: nowrap;
 }
 
+/* 6-column layout when at least one job has a query string. */
+.pm .jobtable-has-query th.thjobname {
+  width: 12%;
+}
+.pm .jobtable-has-query .tdjobname .jobname {
+  min-width: 8ch;
+  max-width: 18ch;
+  max-width: max(8ch, 16cqw);
+}
+.pm th.thjobquery {
+  width: 26%;
+  text-align: left;
+}
+.pm .jobrow > td.tdjobquery {
+  text-align: left;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.pm .tdjobquery .jobquery {
+  display: block;
+  min-width: 12ch;
+  max-width: 36ch;
+  max-width: max(12ch, calc(52cqw - 188px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(
+    --jp-code-font-family,
+    var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)
+  );
+  font-size: 11.5px;
+}
+.pm .tdjobquery .jobquery-empty {
+  display: block;
+  text-align: center;
+}
+.pm .jobtable-has-query th.thjobstart {
+  width: 15%;
+}
+.pm .jobtable-has-query th.thjobstatus {
+  width: 11%;
+}
+.pm .jobtable-has-query th.thjobtasks {
+  min-width: 140px;
+}
+.pm .jobtable-has-query th.thjobtime {
+  width: 10%;
+}
+
 progress {
   padding: 2px;
 }
