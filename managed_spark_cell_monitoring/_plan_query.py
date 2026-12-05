@@ -26,8 +26,8 @@ from typing import Any
 _MAX_QUERY_CHARS = 2000
 _MAX_PLAN_DEPTH = 64
 
-# Display/materialization wrappers that can be peeled off a SQL-rooted plan
-# without hiding user-authored DataFrame transformations.
+# Display/materialization wrappers peeled off a SQL-rooted plan without hiding
+# user-authored DataFrame transformations.
 _SQL_UNWRAP_RELATIONS = frozenset(
     {
         "show_string",
@@ -58,42 +58,38 @@ _UNARY_RELATION_OPS = {
     "drop": "drop",
     "deduplicate": "dropDuplicates",
     "sample": "sample",
-    "sample_by": "sampleBy",
     "repartition": "repartition",
     "repartition_by_expression": "repartition",
     "subquery_alias": "alias",
     "to_df": "toDF",
     "hint": "hint",
     "unpivot": "unpivot",
-    "to_schema": "to",
     "map_partitions": "mapInPandas",
     "group_map": "applyInPandas",
-    "apply_in_pandas_with_state": "applyInPandasWithState",
-    "with_watermark": "withWatermark",
-    "collect_metrics": "observe",
-    "parse": "parse",
-    "transpose": "transpose",
     "fill_na": "fillna",
     "drop_na": "dropna",
     "replace": "replace",
     "summary": "summary",
     "describe": "describe",
-    "crosstab": "crosstab",
-    "cov": "cov",
-    "corr": "corr",
-    "approx_quantile": "approxQuantile",
-    "freq_items": "freqItems",
 }
-_SET_OP_NAMES = {
-    1: "intersect",
-    2: "union",
-    3: "except",
-}
+_SET_OP_NAMES = {1: "intersect", 2: "union", 3: "except"}
+
+
+def _attr(obj: Any, *names: str) -> Any:
+    for name in names:
+        obj = getattr(obj, name, None)
+    return obj
+
+
+def _str(val: Any) -> str | None:
+    return stripped if isinstance(val, str) and (stripped := val.strip()) else None
+
+
+def _seq(val: Any) -> Sequence[Any]:
+    return val if isinstance(val, Sequence) and not isinstance(val, (str, bytes)) else ()
 
 
 def _which_oneof(msg: Any, oneof_name: str) -> str | None:
-    if msg is None:
-        return None
     fn = getattr(msg, "WhichOneof", None)
     if not callable(fn):
         return None
@@ -102,14 +98,6 @@ def _which_oneof(msg: Any, oneof_name: str) -> str | None:
     except ValueError:
         return None
     return val if isinstance(val, str) and val else None
-
-
-def _non_empty_str(val: Any) -> str | None:
-    if isinstance(val, str):
-        stripped = val.strip()
-        if stripped:
-            return stripped
-    return None
 
 
 def _finalize_query(raw: str | None) -> str | None:
@@ -128,206 +116,142 @@ def _is_sparksql_display_project(project_msg: Any) -> bool:
     child = getattr(project_msg, "input", None)
     if _which_oneof(child, "rel_type") != "to_df":
         return False
-    col_names = getattr(getattr(child, "to_df", None), "column_names", None)
-    if not isinstance(col_names, Sequence) or isinstance(col_names, (str, bytes)):
-        return False
-    if not col_names:
-        return False
-    return all(isinstance(c, str) and bool(_SPARKSQL_POS_COL_RE.match(c)) for c in col_names)
+    cols = _seq(_attr(child, "to_df", "column_names"))
+    return bool(cols) and all(isinstance(c, str) and _SPARKSQL_POS_COL_RE.match(c) for c in cols)
 
 
 def _format_aggregate_op(agg_msg: Any) -> str:
     """Distinguishes `.count()`, `.agg()`, and `.groupBy()` on an Aggregate proto."""
-    if agg_msg is None:
-        return "groupBy"
-    group_type = getattr(agg_msg, "group_type", 0)
     # ROLLUP=2, CUBE=3, PIVOT=4, GROUPING_SETS=5 always represent grouped ops.
-    if isinstance(group_type, int) and group_type in (2, 3, 4, 5):
+    if getattr(agg_msg, "group_type", 0) in (2, 3, 4, 5) or _seq(
+        getattr(agg_msg, "grouping_expressions", None)
+    ):
         return "groupBy"
-    grouping = getattr(agg_msg, "grouping_expressions", None)
-    has_grouping = (
-        isinstance(grouping, Sequence)
-        and not isinstance(grouping, (str, bytes))
-        and len(grouping) > 0
-    )
-    if has_grouping:
+    aggs = _seq(getattr(agg_msg, "aggregate_expressions", None))
+    if not aggs:
         return "groupBy"
-    aggs = getattr(agg_msg, "aggregate_expressions", None)
-    if isinstance(aggs, Sequence) and not isinstance(aggs, (str, bytes)) and len(aggs) > 0:
-        if len(aggs) == 1:
-            expr = aggs[0]
-            if _which_oneof(expr, "expr_type") == "unresolved_function":
-                fn_name = _non_empty_str(
-                    getattr(
-                        getattr(expr, "unresolved_function", None),
-                        "function_name",
-                        None,
-                    )
-                )
-                if fn_name and fn_name.lower() == "count":
-                    return "count"
-        return "agg"
-    return "groupBy"
+    if len(aggs) == 1 and _which_oneof(aggs[0], "expr_type") == "unresolved_function":
+        fn = _str(_attr(aggs[0], "unresolved_function", "function_name"))
+        if fn and fn.lower() == "count":
+            return "count"
+    return "agg"
 
 
 def _extract_sql_from_relation(rel: Any, depth: int = 0) -> str | None:
     if rel is None or depth >= _MAX_PLAN_DEPTH:
         return None
     rel_type = _which_oneof(rel, "rel_type")
-    if rel_type is None:
-        return None
     if rel_type == "sql":
-        raw = getattr(getattr(rel, "sql", None), "query", None)
-        if isinstance(raw, str) and raw.strip():
-            return raw
-        return None
+        raw = _attr(rel, "sql", "query")
+        return raw if isinstance(raw, str) and raw.strip() else None
     if rel_type == "with_relations":
-        root = getattr(getattr(rel, "with_relations", None), "root", None)
-        return _extract_sql_from_relation(root, depth + 1)
+        return _extract_sql_from_relation(_attr(rel, "with_relations", "root"), depth + 1)
     if rel_type == "project":
         proj = getattr(rel, "project", None)
         if _is_sparksql_display_project(proj):
             return _extract_sql_from_relation(getattr(proj, "input", None), depth + 1)
         return None
     if rel_type in _SQL_UNWRAP_RELATIONS:
-        child = getattr(getattr(rel, rel_type, None), "input", None)
-        return _extract_sql_from_relation(child, depth + 1)
+        return _extract_sql_from_relation(_attr(rel, rel_type, "input"), depth + 1)
     return None
 
 
 def _format_read_relation(read_msg: Any) -> str:
     read_type = _which_oneof(read_msg, "read_type")
     if read_type == "named_table":
-        name = _non_empty_str(
-            getattr(
-                getattr(read_msg, "named_table", None),
-                "unparsed_identifier",
-                None,
-            )
-        )
+        name = _str(_attr(read_msg, "named_table", "unparsed_identifier"))
         return f"table({name})" if name else "table()"
     if read_type == "data_source":
         ds = getattr(read_msg, "data_source", None)
-        fmt = _non_empty_str(getattr(ds, "format", None))
-        raw_paths = getattr(ds, "paths", None)
-        paths: list[str] = []
-        if isinstance(raw_paths, Sequence) and not isinstance(raw_paths, (str, bytes)):
-            for p in raw_paths:
-                ps = _non_empty_str(p)
-                if ps:
-                    paths.append(ps)
+        fmt = _str(getattr(ds, "format", None))
+        paths = [p for raw in _seq(getattr(ds, "paths", None)) if (p := _str(raw))]
         if paths:
-            path_arg = paths[0] if len(paths) == 1 else f"{paths[0]}, ..."
-            if fmt:
-                return f"read.{fmt}({path_arg})"
-            return f"read({path_arg})"
+            arg = paths[0] if len(paths) == 1 else f"{paths[0]}, ..."
+            return f"read.{fmt}({arg})" if fmt else f"read({arg})"
         if fmt:
             return f"read.{fmt}()"
     return "read()"
+
+
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
 
 
 def _format_range_relation(range_msg: Any) -> str:
     start = getattr(range_msg, "start", 0)
     end = getattr(range_msg, "end", None)
     step = getattr(range_msg, "step", 1)
-    if (
-        isinstance(start, int)
-        and not isinstance(start, bool)
-        and isinstance(end, int)
-        and not isinstance(end, bool)
-    ):
-        if isinstance(step, int) and not isinstance(step, bool) and step not in (0, 1):
+    if _is_int(start) and _is_int(end):
+        if _is_int(step) and step not in (0, 1):
             return f"range({start}, {end}, {step})"
         return f"range({start}, {end})"
     return "range()"
+
+
+def _format_binary(op: str, left: str | None, right: str | None) -> str:
+    if left and right:
+        return f"{left}.{op}({right})"
+    if left:
+        return f"{left}.{op}()"
+    return f"{op}({right})" if right else f"{op}()"
 
 
 def _format_relation_df(rel: Any, depth: int = 0) -> str | None:
     if rel is None or depth >= _MAX_PLAN_DEPTH:
         return None
     steps: list[str] = []
-    cur = rel
-    cur_depth = depth
-    base_str: str | None = None
+    cur, cur_depth, base = rel, depth, None
 
     while cur is not None and cur_depth < _MAX_PLAN_DEPTH:
         rel_type = _which_oneof(cur, "rel_type")
         if rel_type is None:
             break
         if rel_type == "with_relations":
-            cur = getattr(getattr(cur, "with_relations", None), "root", None)
-            cur_depth += 1
+            cur, cur_depth = _attr(cur, "with_relations", "root"), cur_depth + 1
             continue
-        op_name = _UNARY_RELATION_OPS.get(rel_type)
-        if op_name is not None:
+        if (op_name := _UNARY_RELATION_OPS.get(rel_type)) is not None:
             if rel_type == "aggregate":
                 op_name = _format_aggregate_op(getattr(cur, "aggregate", None))
             steps.append(op_name)
-            cur = getattr(getattr(cur, rel_type, None), "input", None)
-            cur_depth += 1
+            cur, cur_depth = _attr(cur, rel_type, "input"), cur_depth + 1
             continue
+
+        sub = getattr(cur, rel_type, None)
         if rel_type == "read":
-            base_str = _format_read_relation(getattr(cur, "read", None))
+            base = _format_read_relation(sub)
         elif rel_type == "range":
-            base_str = _format_range_relation(getattr(cur, "range", None))
+            base = _format_range_relation(sub)
         elif rel_type in ("local_relation", "cached_local_relation"):
-            base_str = "createDataFrame()"
+            base = "createDataFrame()"
         elif rel_type == "cached_remote_relation":
-            base_str = "cachedRelation()"
+            base = "cachedRelation()"
         elif rel_type == "catalog":
-            cat_type = _which_oneof(getattr(cur, "catalog", None), "cat_type")
-            base_str = f"catalog.{cat_type}()" if cat_type else "catalog()"
+            cat = _which_oneof(sub, "cat_type")
+            base = f"catalog.{cat}()" if cat else "catalog()"
         elif rel_type == "sql":
-            raw_sql = getattr(getattr(cur, "sql", None), "query", None)
-            if isinstance(raw_sql, str) and raw_sql.strip():
-                inline = " ".join(raw_sql.split())
-                base_str = f"sql({inline})"
+            if raw_sql := _str(getattr(sub, "query", None)):
+                base = f"sql({' '.join(raw_sql.split())})"
         elif rel_type in ("join", "as_of_join", "lateral_join"):
-            sub = getattr(cur, rel_type, None)
-            left_s = _format_relation_df(getattr(sub, "left", None), cur_depth + 1)
-            right_s = _format_relation_df(getattr(sub, "right", None), cur_depth + 1)
-            if left_s and right_s:
-                base_str = f"{left_s}.join({right_s})"
-            elif left_s:
-                base_str = f"{left_s}.join()"
-            elif right_s:
-                base_str = f"join({right_s})"
-            else:
-                base_str = "join()"
+            base = _format_binary(
+                "join",
+                _format_relation_df(getattr(sub, "left", None), cur_depth + 1),
+                _format_relation_df(getattr(sub, "right", None), cur_depth + 1),
+            )
         elif rel_type == "set_op":
-            sub = getattr(cur, "set_op", None)
-            left_s = _format_relation_df(getattr(sub, "left_input", None), cur_depth + 1)
-            right_s = _format_relation_df(getattr(sub, "right_input", None), cur_depth + 1)
-            set_op_name = _SET_OP_NAMES.get(getattr(sub, "set_op_type", 0), "setOp")
-            if left_s and right_s:
-                base_str = f"{left_s}.{set_op_name}({right_s})"
-            elif left_s:
-                base_str = f"{left_s}.{set_op_name}()"
-            else:
-                base_str = f"{set_op_name}()"
+            op = _SET_OP_NAMES.get(getattr(sub, "set_op_type", 0), "setOp")
+            base = _format_binary(
+                op,
+                _format_relation_df(getattr(sub, "left_input", None), cur_depth + 1),
+                _format_relation_df(getattr(sub, "right_input", None), cur_depth + 1),
+            )
         elif rel_type == "co_group_map":
-            sub = getattr(cur, "co_group_map", None)
-            left_s = _format_relation_df(getattr(sub, "input", None), cur_depth + 1)
-            right_s = _format_relation_df(getattr(sub, "other", None), cur_depth + 1)
-            if left_s and right_s:
-                base_str = f"{left_s}.cogroup({right_s})"
-            elif left_s:
-                base_str = f"{left_s}.cogroup()"
-            else:
-                base_str = "cogroup()"
-        elif rel_type == "common_inline_user_defined_data_source":
-            sub = getattr(cur, rel_type, None)
-            name = _non_empty_str(getattr(sub, "name", None))
-            base_str = f"read.{name}()" if name else "read()"
-        elif rel_type in (
-            "common_inline_user_defined_table_function",
-            "unresolved_table_valued_function",
-        ):
-            sub = getattr(cur, rel_type, None)
-            name = _non_empty_str(getattr(sub, "function_name", None))
-            base_str = f"{name}()" if name else "tvf()"
+            base = _format_binary(
+                "cogroup",
+                _format_relation_df(getattr(sub, "input", None), cur_depth + 1),
+                _format_relation_df(getattr(sub, "other", None), cur_depth + 1),
+            )
         elif rel_type == "ml_relation":
-            base_str = "ml()"
+            base = "ml()"
         break
 
     collapsed: list[str] = []
@@ -335,21 +259,16 @@ def _format_relation_df(rel: Any, depth: int = 0) -> str | None:
         if not collapsed or collapsed[-1] != step:
             collapsed.append(step)
 
-    if base_str and collapsed:
-        return f"{base_str}." + ".".join(f"{s}()" for s in collapsed)
-    if base_str:
-        return base_str
-    if collapsed:
-        return ".".join(f"{s}()" for s in collapsed)
-    return None
+    chain = ".".join(f"{s}()" for s in collapsed)
+    if base and chain:
+        return f"{base}.{chain}"
+    return base or chain or None
 
 
-def _compose_write_with_input(target: str, input_rel: Any) -> str:
-    sql_q = _extract_sql_from_relation(input_rel)
-    if sql_q:
+def _compose_write(target: str, input_rel: Any) -> str:
+    if sql_q := _extract_sql_from_relation(input_rel):
         return f"{target}: {textwrap.dedent(sql_q).strip()}"
-    df_s = _format_relation_df(input_rel)
-    if df_s:
+    if df_s := _format_relation_df(input_rel):
         return f"{df_s}.{target}"
     return target
 
@@ -358,71 +277,45 @@ def _extract_command_query(cmd: Any) -> str | None:
     cmd_type = _which_oneof(cmd, "command_type")
     if cmd_type is None:
         return None
+    sub = getattr(cmd, cmd_type, None)
     if cmd_type == "sql_command":
-        sql_cmd = getattr(cmd, "sql_command", None)
-        query = getattr(
-            getattr(getattr(sql_cmd, "input", None), "sql", None),
-            "query",
-            None,
-        )
-        if isinstance(query, str) and query.strip():
-            return query
-        legacy_query = getattr(sql_cmd, "sql", None)
-        if isinstance(legacy_query, str) and legacy_query.strip():
-            return legacy_query
+        for candidate in (_attr(sub, "input", "sql", "query"), getattr(sub, "sql", None)):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate
         return None
     if cmd_type == "write_operation":
-        wo = getattr(cmd, "write_operation", None)
-        save_type = _which_oneof(wo, "save_type")
-        source = _non_empty_str(getattr(wo, "source", None))
+        save_type = _which_oneof(sub, "save_type")
+        source = _str(getattr(sub, "source", None))
         if save_type == "table":
-            table_name = _non_empty_str(
-                getattr(getattr(wo, "table", None), "table_name", None)
-            )
-            target = f"saveAsTable({table_name})" if table_name else "saveAsTable()"
-        elif save_type == "path":
-            path = _non_empty_str(getattr(wo, "path", None))
-            if source and path:
-                target = f"write.{source}({path})"
-            elif path:
-                target = f"write({path})"
-            elif source:
-                target = f"write.{source}"
-            else:
-                target = "write"
+            table = _str(_attr(sub, "table", "table_name"))
+            target = f"saveAsTable({table})" if table else "saveAsTable()"
+        elif save_type == "path" and (path := _str(getattr(sub, "path", None))):
+            target = f"write.{source}({path})" if source else f"write({path})"
         else:
             target = f"write.{source}" if source else "write"
-        return _compose_write_with_input(target, getattr(wo, "input", None))
+        return _compose_write(target, getattr(sub, "input", None))
     if cmd_type == "write_operation_v2":
-        wo2 = getattr(cmd, "write_operation_v2", None)
-        table_name = _non_empty_str(getattr(wo2, "table_name", None))
-        target = f"writeTo({table_name})" if table_name else "writeTo()"
-        return _compose_write_with_input(target, getattr(wo2, "input", None))
+        table = _str(getattr(sub, "table_name", None))
+        target = f"writeTo({table})" if table else "writeTo()"
+        return _compose_write(target, getattr(sub, "input", None))
     if cmd_type == "create_dataframe_view":
-        view = getattr(cmd, "create_dataframe_view", None)
-        name = _non_empty_str(getattr(view, "name", None)) or ""
-        is_global = bool(getattr(view, "is_global", False))
-        fn = "createGlobalTempView" if is_global else "createTempView"
-        return f"{fn}({name})"
+        fn = "createGlobalTempView" if getattr(sub, "is_global", False) else "createTempView"
+        return f"{fn}({_str(getattr(sub, 'name', None)) or ''})"
     if cmd_type == "write_stream_operation_start":
-        ws = getattr(cmd, "write_stream_operation_start", None)
         dest = (
-            _non_empty_str(getattr(ws, "table_name", None))
-            or _non_empty_str(getattr(ws, "path", None))
-            or _non_empty_str(getattr(ws, "format", None))
+            _str(getattr(sub, "table_name", None))
+            or _str(getattr(sub, "path", None))
+            or _str(getattr(sub, "format", None))
         )
         return f"writeStream({dest})" if dest else "writeStream()"
     if cmd_type == "merge_into_table_command":
-        merge = getattr(cmd, "merge_into_table_command", None)
-        target_table = _non_empty_str(getattr(merge, "target_table_name", None))
-        return f"MERGE INTO {target_table}" if target_table else "MERGE INTO"
+        target = _str(getattr(sub, "target_table_name", None))
+        return f"MERGE INTO {target}" if target else "MERGE INTO"
     if cmd_type == "checkpoint_command":
-        cp = getattr(cmd, "checkpoint_command", None)
-        return "localCheckpoint" if bool(getattr(cp, "local", False)) else "checkpoint"
+        return "localCheckpoint" if getattr(sub, "local", False) else "checkpoint"
     if cmd_type == "ml_command":
-        ml = getattr(cmd, "ml_command", None)
-        sub = _which_oneof(ml, "command")
-        return f"ml.{sub}" if sub else "ml"
+        op = _which_oneof(sub, "command")
+        return f"ml.{op}" if op else "ml"
     return None
 
 
@@ -435,10 +328,7 @@ def extract_operation_query(req: Any) -> str | None:
             return _finalize_query(_extract_command_query(getattr(plan, "command", None)))
         if op_type == "root":
             root = getattr(plan, "root", None)
-            sql_q = _extract_sql_from_relation(root)
-            if sql_q is not None:
-                return _finalize_query(sql_q)
-            return _finalize_query(_format_relation_df(root))
+            return _finalize_query(_extract_sql_from_relation(root) or _format_relation_df(root))
         return None
     except Exception:
         return None
