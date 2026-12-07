@@ -20,7 +20,13 @@ import path from 'path';
 import React from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { runInAction } from 'mobx';
-import { JobTable, formatStartTime, formatStartTimestamp } from '../components/job-table';
+import {
+  JobTable,
+  formatQueryDisplay,
+  formatQueryTooltip,
+  formatStartTime,
+  formatStartTimestamp,
+} from '../components/job-table';
 import { NotebookStore } from '../store/notebook';
 import { Cell } from '../store/cell';
 import { NotebookStoreContext, CellStoreContext } from '../store';
@@ -217,6 +223,68 @@ describe('JobTable Component', () => {
     });
     expect(container.querySelector('.tditemjobstatus')).toHaveTextContent('Unknown');
   });
+
+  it('renders 6 columns with normalized single-line query text and preserved multi-line tooltip', () => {
+    const multiLineSql = '  SELECT customer_id,\n         COUNT(*) AS cnt\n  FROM orders\n  GROUP BY customer_id  ';
+    const { container, job } = renderTable();
+    expect(container.querySelector('table.jobtable')).not.toHaveClass('jobtable-has-query');
+
+    act(() => {
+      runInAction(() => {
+        job.query = multiLineSql;
+      });
+    });
+
+    expect(container.querySelector('table.jobtable')).toHaveClass('jobtable-has-query');
+    const headers = Array.from(container.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers).toEqual(['Job Name', 'Query', 'Start Time', 'Status', 'Tasks', 'Duration']);
+
+    const cells = container.querySelectorAll('tbody tr.jobrow td');
+    expect(cells).toHaveLength(6);
+    const querySpan = container.querySelector('.tdjobquery .jobquery') as HTMLElement;
+    expect(querySpan).toBeInTheDocument();
+    expect(querySpan).toHaveTextContent(
+      'SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id',
+    );
+    expect(querySpan).toHaveAttribute('title', multiLineSql.trim());
+  });
+
+  it('renders em-dash fallback for jobs without a query in a mixed cell', () => {
+    const { container, notebookStore, cellStore, job } = renderTable();
+    act(() => {
+      runInAction(() => {
+        job.query = 'SELECT 1';
+        const job2 = new SparkJob();
+        job2.uniqueId = 'test-nb-job-2';
+        job2.jobId = '2';
+        job2.name = 'Job 2';
+        job2.status = 'COMPLETED';
+        job2.startTime = new Date(2025, 0, 1, 15, 36, 4);
+        job2.endTime = new Date(2025, 0, 1, 15, 36, 5);
+        notebookStore.jobs[job2.uniqueId] = job2;
+        cellStore.uniqueJobIds.push(job2.uniqueId);
+      });
+    });
+
+    const rows = container.querySelectorAll('tbody tr.jobrow');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector('.tdjobquery .jobquery')).toHaveTextContent('SELECT 1');
+    expect(rows[1].querySelector('.tdjobquery .jobquery-empty')).toHaveTextContent('\u2014');
+  });
+
+  it('degrades gracefully to 5 columns when queries are empty or whitespace-only', () => {
+    const { container, job } = renderTable();
+    act(() => {
+      runInAction(() => {
+        job.query = '   \n\t  ';
+      });
+    });
+
+    expect(container.querySelector('table.jobtable')).not.toHaveClass('jobtable-has-query');
+    const headers = Array.from(container.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers).toEqual(['Job Name', 'Start Time', 'Status', 'Tasks', 'Duration']);
+    expect(container.querySelector('.tdjobquery')).toBeNull();
+  });
 });
 
 describe('job status stylesheet', () => {
@@ -292,6 +360,27 @@ describe('job table column sizing stylesheet', () => {
     for (const cls of ['thjobname', 'tdjobname', 'jobname']) {
       expect(rulesFor(cls).join(' ')).not.toMatch(/text-align\s*:\s*left/);
     }
+  });
+
+  it('truncates the Query column on one line with ellipsis and cqw-based max-width', () => {
+    const decl = rulesFor('jobquery').join(' ');
+    expect(decl).toMatch(/min-width\s*:/);
+    expect(decl).toMatch(/max-width\s*:[^;]*cqw/);
+    expect(decl).toMatch(/white-space\s*:\s*nowrap/);
+    expect(decl).toMatch(/text-overflow\s*:\s*ellipsis/);
+    expect(decl).toMatch(/overflow\s*:\s*hidden/);
+  });
+});
+
+describe('formatQueryDisplay and formatQueryTooltip', () => {
+  it('collapses whitespace and newlines for display while preserving line breaks for tooltip', () => {
+    const sql = '  SELECT *\n  FROM   tbl\tWHERE id = 1  ';
+    expect(formatQueryDisplay(sql)).toBe('SELECT * FROM tbl WHERE id = 1');
+    expect(formatQueryTooltip(sql)).toBe('SELECT *\n  FROM   tbl\tWHERE id = 1');
+    expect(formatQueryDisplay(undefined)).toBe('');
+    expect(formatQueryDisplay('   \n ')).toBe('');
+    expect(formatQueryTooltip(undefined)).toBe('');
+    expect(formatQueryTooltip('   \n ')).toBe('');
   });
 });
 

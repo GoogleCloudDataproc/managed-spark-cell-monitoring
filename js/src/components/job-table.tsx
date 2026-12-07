@@ -60,7 +60,29 @@ export function formatStartTimestamp(date: Date | undefined): string {
   });
 }
 
-const JobItem = observer((props: { jobId: string }) => {
+/**
+ * Normalizes a query string for single-line table display by collapsing
+ * consecutive whitespace and line breaks into a single space.
+ */
+export function formatQueryDisplay(query: string | undefined): string {
+  if (!query) {
+    return '';
+  }
+  return query.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Formats a query string for the native hover tooltip, trimming surrounding
+ * whitespace while preserving internal line breaks for readability.
+ */
+export function formatQueryTooltip(query: string | undefined): string {
+  if (!query) {
+    return '';
+  }
+  return query.trim();
+}
+
+const JobItem = observer((props: { jobId: string; showQueryColumn: boolean }) => {
   const notebook = useNotebookStore();
   const job = notebook?.jobs[props.jobId];
   if (!job) {
@@ -73,6 +95,8 @@ const JobItem = observer((props: { jobId: string }) => {
       ? Math.max(0, job.endTime.getTime() - job.startTime.getTime())
       : NaN;
   const jobName = job.name || 'Unnamed';
+  const queryDisplay = formatQueryDisplay(job.query);
+  const queryTooltip = formatQueryTooltip(job.query);
   return (
     <tr className="jobrow">
       <td className="tdjobname">
@@ -81,6 +105,17 @@ const JobItem = observer((props: { jobId: string }) => {
           {jobName}
         </span>
       </td>
+      {props.showQueryColumn && (
+        <td className="tdjobquery">
+          {queryDisplay ? (
+            <span className="jobquery" title={queryTooltip}>
+              {queryDisplay}
+            </span>
+          ) : (
+            <span className="jobquery-empty">{EMPTY_VALUE}</span>
+          )}
+        </td>
+      )}
       <td className="tdjobstarttime" title={formatStartTimestamp(job.startTime)}>
         {formatStartTime(job.startTime)}
       </td>
@@ -107,14 +142,19 @@ const JobItem = observer((props: { jobId: string }) => {
 
 export const JobTable = observer(() => {
   const cell = useCellStore();
+  const notebook = useNotebookStore();
+  const showQueryColumn = cell.uniqueJobIds.some(
+    (id) => formatQueryDisplay(notebook?.jobs[id]?.query).length > 0,
+  );
 
   return (
     <ErrorBoundary>
       <div className="tabcontent jobtable-content">
-        <table className="jobtable">
+        <table className={showQueryColumn ? 'jobtable jobtable-has-query' : 'jobtable'}>
           <thead>
             <tr>
               <th className="thjobname">Job Name</th>
+              {showQueryColumn && <th className="thjobquery">Query</th>}
               <th className="thjobstart">Start Time</th>
               <th className="thjobstatus">Status</th>
               <th className="thjobtasks">Tasks</th>
@@ -123,7 +163,7 @@ export const JobTable = observer(() => {
           </thead>
           <tbody className="jobtablebody">
             {cell.uniqueJobIds.map((jobId) => (
-              <JobItem jobId={jobId} key={jobId} />
+              <JobItem jobId={jobId} key={jobId} showQueryColumn={showQueryColumn} />
             ))}
           </tbody>
         </table>

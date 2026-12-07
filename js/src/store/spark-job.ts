@@ -28,6 +28,7 @@ export class SparkJob {
   operationId: string | undefined = undefined;
   status: JobStatusType = 'RUNNING';
   name = 'Unnamed';
+  query: string | undefined = undefined;
   startTime!: Date;
   // Initialised explicitly so MobX makes it observable (see NotebookStore).
   endTime: Date | undefined = undefined;

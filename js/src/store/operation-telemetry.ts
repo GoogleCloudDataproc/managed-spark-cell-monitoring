@@ -23,6 +23,14 @@ import type { OperationJobMarker, RunningTasksSnapshot } from './task-chart-stor
 
 const TERMINAL_OP_STATES = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
 
+function normalizeQuery(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function normalizeOperationState(raw: unknown): string {
   const s = String(raw || '').toUpperCase();
   return s.startsWith('OPERATION_STATE_')
@@ -166,6 +174,7 @@ function applyJobsSnapshot(
   cellId: string,
   opId: string,
   rawJobs: any[],
+  operationQuery?: string,
 ) {
   for (const j of rawJobs) {
     if (j == null || j.job_id == null) {
@@ -215,6 +224,14 @@ function applyJobsSnapshot(
     const rawName = j.name != null ? String(j.name) : '';
     const callSiteName = rawName ? rawName.split(' at ')[0] : '';
     job.name = callSiteName && callSiteName !== 'null' ? callSiteName : `Job ${jid}`;
+
+    const jobQuery =
+      normalizeQuery(j.query) ??
+      normalizeQuery(j.description) ??
+      operationQuery;
+    if (jobQuery) {
+      job.query = jobQuery;
+    }
 
     const jobSubMs = j.submission_time_ms ?? j.submission_time;
     const jobEndMs = j.completion_time_ms ?? j.completion_time;
@@ -433,6 +450,7 @@ export function applyOperationTelemetry(
     return;
   }
 
+  const operationQuery = normalizeQuery(data.query);
   applyStagesSnapshot(
     store,
     opId,
@@ -444,6 +462,7 @@ export function applyOperationTelemetry(
     cellId,
     opId,
     Array.isArray(data.jobs) ? data.jobs : [],
+    operationQuery,
   );
 
   const hasRunningTasksPayload =

@@ -666,3 +666,183 @@ def test_fast_query_falls_back_to_op_link_after_double_transient_final_rpc_error
         assert ctrl.completed == [("cell-fast-err", "op-fast-err", None, "")]
     finally:
         poller.close()
+
+
+def test_begin_operation_attaches_query_to_snapshots_and_synthetic_closeout():
+    op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
+    fail_final_rpc = False
+
+    def _handler(req, timeout=None, metadata=None):
+        tel_req = _unpack_req_telemetry(req)
+        if tel_req.wait_for_final and fail_final_rpc:
+            raise _FakeRpcError(grpc.StatusCode.UNAVAILABLE, "transient final")
+        resp = spark_connect_status_pb2.GetStatusResponse()
+        for op_id in req.operation_status.operation_ids:
+            ext = _pack_telemetry(
+                version=1,
+                final_snapshot=False,
+                jobs=[
+                    cell_monitor_pb2.CellMonitorTelemetry.JobTelemetry(
+                        job_id=0,
+                        status=cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_RUNNING,
+                        num_tasks=4,
+                        num_active_tasks=2,
+                    ),
+                    cell_monitor_pb2.CellMonitorTelemetry.JobTelemetry(
+                        job_id=1,
+                        status=cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_RUNNING,
+                        num_tasks=6,
+                        num_active_tasks=3,
+                    ),
+                ],
+            )
+            resp.operation_statuses.append(
+                spark_connect_status_pb2.GetStatusResponse.OperationStatus(
+                    operation_id=op_id,
+                    state=op_state_enum.OPERATION_STATE_RUNNING,
+                    extensions=[ext],
+                )
+            )
+        return resp
+
+    ctrl = _FakeController(active_cell_id="cell-query")
+    poller = _spark_connect_poller.CellMonitorPoller(
+        _make_fake_client(_handler),
+        controller=ctrl,
+        poll_interval_s=0.05,
+    )
+    try:
+        fail_final_rpc = True
+        assert poller.begin_operation("op-sql", query="  SELECT *\nFROM orders  ")
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-sql", outcome="SUCCEEDED")
+
+        op_sql_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-sql"]
+        assert len(op_sql_updates) == 2
+        assert op_sql_updates[0]["query"] == "SELECT *\nFROM orders"
+        assert len(op_sql_updates[0]["jobs"]) == 2
+        # Synthetic closeout also preserves query.
+        assert op_sql_updates[1]["unchanged"] is True
+        assert op_sql_updates[1]["query"] == "SELECT *\nFROM orders"
+
+        # Backward compat: omitting query or passing whitespace-only omits "query" key.
+        ctrl.update_event.clear()
+        fail_final_rpc = False
+        assert poller.begin_operation("op-no-query", query="   ")
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-no-query", outcome="SUCCEEDED")
+
+        no_query_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-no-query"]
+        assert no_query_updates
+        assert all("query" not in snap for snap in no_query_updates)
+    finally:
+        poller.close()
+
+
+def test_telemetry_to_snapshot_forward_compat_job_query_and_description():
+    op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
+
+    class _FakeJobProto:
+        job_id = 3
+        status = cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_RUNNING
+        num_tasks = 2
+        num_completed_tasks = 1
+        num_active_tasks = 1
+        num_failed_tasks = 0
+        query = "  SELECT 1  "
+        description = "  desc from server  "
+
+        @staticmethod
+        def HasField(_name: str) -> bool:
+            return False
+
+    class _FakeTelemetry:
+        version = 1
+        unchanged = False
+        final_snapshot = False
+        jobs = [_FakeJobProto()]
+
+        @staticmethod
+        def HasField(_name: str) -> bool:
+            return False
+
+    snap = _spark_connect_poller._telemetry_to_snapshot(
+        "op-fwd",
+        op_state_enum.OPERATION_STATE_RUNNING,
+        _FakeTelemetry(),
+        query="  SELECT 2  ",
+    )
+    assert snap["query"] == "SELECT 2"
+    assert snap["jobs"][0]["query"] == "SELECT 1"
+    assert snap["jobs"][0]["description"] == "desc from server"
+
+
+def test_begin_operation_extracts_query_from_request():
+    import types
+
+    op_state_enum = spark_connect_status_pb2.GetStatusResponse.OperationStatus
+
+    def _handler(req, timeout=None, metadata=None):
+        resp = spark_connect_status_pb2.GetStatusResponse()
+        for op_id in req.operation_status.operation_ids:
+            ext = _pack_telemetry(
+                version=1,
+                final_snapshot=True,
+                jobs=[
+                    cell_monitor_pb2.CellMonitorTelemetry.JobTelemetry(
+                        job_id=0,
+                        status=cell_monitor_pb2.CellMonitorTelemetry.JOB_STATUS_SUCCEEDED,
+                        num_tasks=2,
+                        num_completed_tasks=2,
+                    ),
+                ],
+            )
+            resp.operation_statuses.append(
+                spark_connect_status_pb2.GetStatusResponse.OperationStatus(
+                    operation_id=op_id,
+                    state=op_state_enum.OPERATION_STATE_SUCCEEDED,
+                    extensions=[ext],
+                )
+            )
+        return resp
+
+    sql_rel = types.SimpleNamespace(
+        WhichOneof=lambda name: "sql" if name == "rel_type" else None,
+        sql=types.SimpleNamespace(query="  SELECT id FROM orders  "),
+    )
+    fake_req = types.SimpleNamespace(
+        plan=types.SimpleNamespace(
+            WhichOneof=lambda name: "root" if name == "op_type" else None,
+            root=sql_rel,
+        )
+    )
+
+    ctrl = _FakeController(active_cell_id="cell-req")
+    poller = _spark_connect_poller.CellMonitorPoller(
+        _make_fake_client(_handler),
+        controller=ctrl,
+        poll_interval_s=0.05,
+    )
+    try:
+        # 1. Extracts query automatically from `request=` when `query=` is omitted.
+        assert poller.begin_operation("op-from-req", request=fake_req)
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-from-req", outcome="SUCCEEDED")
+
+        req_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-from-req"]
+        assert req_updates
+        assert req_updates[0]["query"] == "SELECT id FROM orders"
+
+        # 2. Explicit `query=` takes precedence over `request=`.
+        ctrl.update_event.clear()
+        assert poller.begin_operation(
+            "op-explicit", request=fake_req, query="  CUSTOM QUERY  "
+        )
+        assert ctrl.update_event.wait(timeout=2.0)
+        poller.finish_operation("op-explicit", outcome="SUCCEEDED")
+
+        exp_updates = [u[1] for u in ctrl.updates if u[1]["operation_id"] == "op-explicit"]
+        assert exp_updates
+        assert exp_updates[0]["query"] == "CUSTOM QUERY"
+    finally:
+        poller.close()
