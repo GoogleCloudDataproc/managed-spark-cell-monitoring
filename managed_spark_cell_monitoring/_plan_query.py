@@ -113,6 +113,7 @@ def _finalize_query(raw: str | None) -> str | None:
 
 def _is_sparksql_display_project(project_msg: Any) -> bool:
     """Matches %%sparksql's internal `df.toDF('_c0', ...).selectExpr(...)` wrapper."""
+    # Source: https://github.com/GoogleCloudDataproc/managed-spark-connect-python/blob/ee5353a78f01ac0b4718600d9d3b25271e76c3de/google/cloud/managed_spark_magics/sparksql.py#L826-L839  # noqa: E501
     child = getattr(project_msg, "input", None)
     if _which_oneof(child, "rel_type") != "to_df":
         return False

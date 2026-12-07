@@ -95,7 +95,8 @@ def _F():
             "FROM sales.orders\nGROUP BY customer_id",
         ),
         (
-            # %%sparksql internal HTML display wrapper
+            # %%sparksql internal HTML display wrapper:
+            # https://github.com/GoogleCloudDataproc/managed-spark-connect-python/blob/ee5353a78f01ac0b4718600d9d3b25271e76c3de/google/cloud/managed_spark_magics/sparksql.py#L826-L839  # noqa: E501
             lambda s: s.sql("SELECT a, b FROM t")
             .toDF("_c0", "_c1")
             .selectExpr("CAST(_c0 AS STRING) AS _c0", "CAST(_c1 AS STRING) AS _c1")
