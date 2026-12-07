@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/compare/v1.1.0...v1.1.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **header:** avoid showing green check while jobs are still running ([#65](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/65)) ([ca2ec79](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/ca2ec79ae442b458af61419de506d2e6195106b6))
+* **spark_connect:** add truncated Query column to JobTable ([#66](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/issues/66)) ([1a83feb](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/commit/1a83feb2023060faf36b8b4f69aa31bc641847c3))
+
 ## [1.1.0](https://github.com/GoogleCloudDataproc/managed-spark-cell-monitoring/compare/v1.0.2...v1.1.0) (2026-12-01)
 
 
