@@ -1033,6 +1033,108 @@ def test_update_operation_catches_telemetry_error_on_existing_widget():
     assert widget.cell_finished is True
 
 
+def test_widget_cell_finished_waits_for_active_operations():
+    """widget.cell_finished stays False until all active operations complete."""
+    ip, _ = _make_mock_ipython()
+    ctrl = spark_connect.SparkConnectCellController()
+    ctrl.attach_ipython(ip)
+
+    displayed: list[ManagedSparkCellWidget] = []
+
+    def _fake_display(w):
+        w.send = mock.MagicMock()
+        displayed.append(w)
+
+    with mock.patch("IPython.display.display", side_effect=_fake_display):
+        # Case 1: Widget exists before post_run_cell_hook while two operations are active.
+        ctrl.pre_run_cell_hook()
+        cid1 = ctrl.current_cell_id()
+        assert cid1 is not None
+        assert ctrl.register_operation(cid1, "op-1")
+        assert ctrl.register_operation(cid1, "op-2")
+        assert ctrl.update_operation(
+            cid1,
+            {
+                "operation_id": "op-1",
+                "operation_state": "OPERATION_STATE_RUNNING",
+                "version": 1,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_RUNNING", "num_tasks": 2}],
+            },
+        )
+        w1 = displayed[-1]
+        assert w1.cell_finished is False
+
+        # Cell exits while both operations are still active.
+        ctrl.post_run_cell_hook()
+        assert w1.cell_finished is False
+
+        # First operation completes while second is still active (no jobs yet for op-2).
+        ctrl.complete_operation(
+            cid1,
+            "op-1",
+            final_snapshot={
+                "operation_id": "op-1",
+                "operation_state": "OPERATION_STATE_SUCCEEDED",
+                "version": 2,
+                "final_snapshot": True,
+                "jobs": [{"job_id": 1, "status": "JOB_STATUS_SUCCEEDED", "num_tasks": 2}],
+            },
+        )
+        assert w1.cell_finished is False
+
+        # Second operation completes -> now widget marks cell_finished=True.
+        ctrl.complete_operation(
+            cid1,
+            "op-2",
+            final_snapshot={
+                "operation_id": "op-2",
+                "operation_state": "OPERATION_STATE_SUCCEEDED",
+                "version": 1,
+                "final_snapshot": True,
+                "jobs": [{"job_id": 2, "status": "JOB_STATUS_SUCCEEDED", "num_tasks": 1}],
+            },
+        )
+        assert w1.cell_finished is True
+        assert cid1 not in ctrl._cells
+
+        # Case 2: Widget is created AFTER post_run_cell_hook while operations are still active.
+        ctrl.pre_run_cell_hook()
+        cid2 = ctrl.current_cell_id()
+        assert cid2 is not None
+        assert ctrl.register_operation(cid2, "op-bg-1")
+        assert ctrl.register_operation(cid2, "op-bg-2")
+        ctrl.post_run_cell_hook()
+
+        assert ctrl.update_operation(
+            cid2,
+            {
+                "operation_id": "op-bg-1",
+                "operation_state": "OPERATION_STATE_RUNNING",
+                "version": 1,
+                "jobs": [{"job_id": 10, "status": "JOB_STATUS_RUNNING", "num_tasks": 2}],
+            },
+        )
+        w2 = displayed[-1]
+        assert w2.cell_finished is False
+
+        ctrl.complete_operation(
+            cid2,
+            "op-bg-1",
+            final_snapshot={
+                "operation_id": "op-bg-1",
+                "operation_state": "OPERATION_STATE_SUCCEEDED",
+                "version": 2,
+                "final_snapshot": True,
+                "jobs": [{"job_id": 10, "status": "JOB_STATUS_SUCCEEDED", "num_tasks": 2}],
+            },
+        )
+        assert w2.cell_finished is False
+
+        ctrl.complete_operation(cid2, "op-bg-2")
+        assert w2.cell_finished is True
+        assert cid2 not in ctrl._cells
+
+
 def test_zmq_shell_and_comm_handle_msg_integration(tmp_path, monkeypatch):
     """Real ZMQInteractiveShell + Comm.handle_msg + ThreadPoolExecutor routes parent_headers."""
     import comm

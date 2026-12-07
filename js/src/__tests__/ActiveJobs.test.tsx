@@ -188,7 +188,7 @@ describe('ActiveJobs header strip', () => {
   });
 
   it('waits for the reveal delay before showing a running job', () => {
-    const { notebook, cell } = renderHeader();
+    const { notebook, cell, container } = renderHeader();
     setStripWidth(1000);
     addJob(notebook, cell, { id: 1, name: 'count', numTasks: 8, completed: 3, active: 2 });
 
@@ -205,9 +205,8 @@ describe('ActiveJobs header strip', () => {
     expect(
       screen.getByRole('progressbar', { name: 'Tasks for count: 3/8 completed, 2 running' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Jobs: 0/1 completed, 1 running' })).toHaveTextContent(
-      '0/1',
-    );
+    expect(screen.getByLabelText('Jobs: 0/1 completed, 1 running')).toHaveTextContent('0/1 done');
+    expect(container.querySelector('.active-jobs-done-icon')).toBeNull();
   });
 
   it('removes the summary once the job finishes', () => {
@@ -227,7 +226,7 @@ describe('ActiveJobs header strip', () => {
   });
 
   it('combines several running jobs into one summary with summed tasks', () => {
-    const { notebook, cell } = renderHeader();
+    const { notebook, cell, container } = renderHeader();
     setStripWidth(1000);
     addJob(notebook, cell, { id: 9, name: 'finished', status: 'COMPLETED', startTime: 500 });
     addJob(notebook, cell, {
@@ -259,9 +258,8 @@ describe('ActiveJobs header strip', () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getAllByRole('progressbar')).toHaveLength(1);
-    expect(screen.getByRole('img', { name: 'Jobs: 1/3 completed, 2 running' })).toHaveTextContent(
-      '1/3',
-    );
+    expect(screen.getByLabelText('Jobs: 1/3 completed, 2 running')).toHaveTextContent('1/3 done');
+    expect(container.querySelector('.active-jobs-done-icon')).toBeNull();
     expect(screen.queryByText(/more/)).not.toBeInTheDocument();
   });
 
@@ -270,7 +268,6 @@ describe('ActiveJobs header strip', () => {
     setStripWidth(1000);
     addJob(notebook, cell, { id: 1, name: 'count', numTasks: 8, completed: 3, active: 2 });
     revealJobs();
-    const jobsDone = { name: /^Jobs:/ };
 
     expect(screen.getByText('3/8 (2 running)')).toBeInTheDocument();
 
@@ -280,10 +277,10 @@ describe('ActiveJobs header strip', () => {
 
     setStripWidth(250);
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(screen.getByRole('img', jobsDone)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Jobs:/)).toBeInTheDocument();
 
     setStripWidth(100);
-    expect(screen.queryByRole('img', jobsDone)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Jobs:/)).not.toBeInTheDocument();
     expect(screen.getByText('count')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Running' })).toBeInTheDocument();
   });
@@ -297,15 +294,26 @@ describe('ActiveJobs header strip', () => {
     expect(screen.queryByText(/Failed|failed/)).not.toBeInTheDocument();
   });
 
-  it('shows the number of completed jobs once the cell finished', () => {
-    const { notebook, cell } = renderHeader();
+  it('shows the number of completed jobs with a green check once the cell finished', () => {
+    const { notebook, cell, container } = renderHeader();
     setStripWidth(1000);
     addJob(notebook, cell, { id: 1, name: 'a', status: 'COMPLETED' });
     addJob(notebook, cell, { id: 2, name: 'b', status: 'COMPLETED' });
     addJob(notebook, cell, { id: 3, name: 'c', status: 'COMPLETED' });
     finishCell(cell);
     expect(screen.getByText('3 jobs completed')).toBeInTheDocument();
+    expect(container.querySelector('.active-jobs-done-icon')).toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
+  it('does not show a green check while a running job is still within the reveal delay', () => {
+    const { notebook, cell, container } = renderHeader();
+    setStripWidth(1000);
+    addJob(notebook, cell, { id: 1, name: 'first', status: 'COMPLETED' });
+    addJob(notebook, cell, { id: 2, name: 'second', status: 'RUNNING' });
+    finishCell(cell);
+    expect(container.querySelector('.active-jobs-done-icon')).toBeNull();
+    expect(screen.queryByText(/completed/)).not.toBeInTheDocument();
   });
 
   it('uses the singular for one completed job', () => {
