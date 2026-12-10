@@ -33,7 +33,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    "anywidget>=0.9.0",
+    # Match dataproc-jupyter-plugin's anywidget>=0.9.0,<0.10.0 bound; anywidget
+    # enforces ~<major>.<minor>.* protocol matching across kernel and frontend.
+    "anywidget>=0.9.0,<0.10.0",
     "ipykernel>=6.0.0",
     "ipython>=7.34.0",
     "ipywidgets>=8.0.0,<9.0.0",
