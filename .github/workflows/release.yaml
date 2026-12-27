@@ -45,7 +45,7 @@ jobs:
         persist-credentials: false
 
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: "22"
         package-manager-cache: false
@@ -62,7 +62,7 @@ jobs:
         java-version: "17"
 
     - name: Setup SBT
-      uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
+      uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
 
     - name: Build Scala fat JAR assemblies
       run: |
@@ -78,7 +78,7 @@ jobs:
         python-version: "3.12"
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
 
@@ -95,7 +95,7 @@ jobs:
         /tmp/release_test_venv/bin/python -c "import pathlib, managed_spark_cell_monitoring as m; p3 = pathlib.Path(m.get_jar_path('3')); p4 = pathlib.Path(m.get_jar_path('4')); assert p3.is_file() and p4.is_file(); static = pathlib.Path(m.__file__).parent / 'static'; assert (static / 'widget.js').is_file() and (static / 'widget.css').is_file(); print('Verified package:', m.__version__, p3.name, p4.name)"
 
     - name: Authenticate to OSS Exit Gate
-      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
       with:
         workload_identity_provider: "projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github"
 
